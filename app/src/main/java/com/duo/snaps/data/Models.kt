@@ -1,41 +1,56 @@
 package com.duo.snaps.data
 
+import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
 import java.time.LocalDate
 import java.time.temporal.WeekFields
 
 enum class ViewRule { ONCE, TWICE, TIMED, PERMANENT }
 
-/** spaces/{code} — parsed manually because of the `isFull` field name. */
+/** spaces/{code} — parsed via typed snapshot accessors so `isFull` maps safely. */
+@Keep
 data class Space(
-    val id: String,
-    val memberUids: List<String>,
-    val isFull: Boolean,
-    val streak: Int,
-    val lastStreakDate: String,
+    val id: String = "",
+    val ownerUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val isFull: Boolean = false,
+    val streak: Int = 0,
+    val lastStreakDate: String = "",
+    val createdAt: Timestamp? = null,
 )
 
-@Suppress("UNCHECKED_CAST")
-fun DocumentSnapshot.toSpace() = Space(
-    id = id,
-    memberUids = (get("memberUids") as? List<String>) ?: emptyList(),
-    isFull = getBoolean("isFull") ?: false,
-    streak = (getLong("streak") ?: 0L).toInt(),
-    lastStreakDate = getString("lastStreakDate") ?: "",
-)
+fun DocumentSnapshot.toSpace(): Space {
+    val rawMembers = (get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+    return Space(
+        id = id,
+        ownerUid = getString("ownerUid").orEmpty(),
+        memberUids = rawMembers,
+        isFull = getBoolean("isFull") ?: false,
+        streak = (getLong("streak") ?: 0L).toInt(),
+        lastStreakDate = getString("lastStreakDate").orEmpty(),
+        createdAt = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+    )
+}
 
 /** spaces/{code}/stats/{uid} */
+@Keep
+@IgnoreExtraProperties
 data class UserStats(
     val uid: String = "",
     val displayName: String = "",
-    val allTime: Long = 0,
-    val weekStars: Long = 0,
+    val allTime: Long = 0L,
+    val weekStars: Long = 0L,
     val weekKey: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
 /** spaces/{code}/posts/{postId} */
+@Keep
+@IgnoreExtraProperties
 data class MediaPost(
     @DocumentId val id: String = "",
     val senderUid: String = "",
@@ -49,12 +64,15 @@ data class MediaPost(
     val bonusAwarded: Boolean = false,
     val reactions: Map<String, String> = emptyMap(),
     val lastReaction: String = "",       // "uid|emoji|millis" (triggers the push)
-    val createdAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
     val lastViewedAt: Timestamp? = null,
 )
 
-val MediaPost.isVideo get() = type == "VIDEO"
-val MediaPost.isPermanent get() = rule == ViewRule.PERMANENT.name
+val MediaPost.isVideo: Boolean get() = type == "VIDEO"
+val MediaPost.isPermanent: Boolean get() = viewRule() == ViewRule.PERMANENT
+
+fun MediaPost.viewRule(): ViewRule =
+    ViewRule.entries.firstOrNull { it.name == rule } ?: ViewRule.ONCE
 
 fun currentWeekKey(d: LocalDate = LocalDate.now()): String {
     val w = WeekFields.ISO
@@ -62,8 +80,8 @@ fun currentWeekKey(d: LocalDate = LocalDate.now()): String {
 }
 
 fun UserStats?.stars(weekly: Boolean): Long = when {
-    this == null -> 0
+    this == null -> 0L
     !weekly -> allTime
     weekKey == currentWeekKey() -> weekStars
-    else -> 0
+    else -> 0L
 }

@@ -1,4 +1,20 @@
 <resources>
     <string name="app_name">Duo</string>
     <string name="widget_description">Your partner\'s latest snap</string>
+    <string name="notification_channel_name">Snaps &amp; reactions</string>
+    <string name="tagline">A private, playful space for just the two of you.</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="create_space">Create a Space</string>
+    <string name="join_space">Join a Space</string>
+    <string name="nickname_label">Your nickname</string>
+    <string name="invite_code_label">Partner\'s 6-character code</string>
+    <string name="waiting_for_partner">Waiting for your person…</string>
+    <string name="share_code">Share code</string>
+    <string name="copy_code">Copy code</string>
+    <string name="tab_feed">Feed</string>
+    <string name="tab_vault">Memory Vault</string>
+    <string name="snap_fab">Snap</string>
+    <string name="this_week">This Week</string>
+    <string name="all_time">All-Time</string>
 </resources>

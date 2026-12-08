@@ -4,7 +4,7 @@ service firebase.storage {
     match /spaces/{spaceId}/{fileName} {
       function isMember() {
         return request.auth != null &&
-          request.auth.uid in firestore.get(/databases/(default)/documents/spaces/$(spaceId)).data.memberUids;
+          request.auth.uid in firestore.get(/databases/ai-studio-android-frindoap-8f41403a-6c8d-40c0-ae92-262f46e94149/documents/spaces/$(spaceId)).data.memberUids;
       }
       allow read, delete: if isMember();
       allow create: if isMember()

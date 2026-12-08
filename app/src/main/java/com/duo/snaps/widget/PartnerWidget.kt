@@ -34,10 +34,14 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.duo.snaps.MainActivity
+import com.duo.snaps.R
 import com.duo.snaps.data.MediaPost
+import com.duo.snaps.data.OperationType
+import com.duo.snaps.data.handleFirestoreError
 import com.duo.snaps.data.isPermanent
 import com.duo.snaps.data.isVideo
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.Dispatchers
@@ -45,13 +49,17 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 /**
- * Shows the partner's latest ACTIVE (non-expired) photo.
- * Privacy default: a View-once/twice/timed photo would defeat FLAG_SECURE if it sat on the home screen,
- * so those show a "new snap waiting" card (tap opens it in-app). Flip the flag to show them anyway.
+ * Displays the partner's latest active (non-expired) photo on the Android home screen.
+ * Ephemeral posts show a tap-to-open card by default so FLAG_SECURE privacy is preserved;
+ * set SHOW_EPHEMERAL_ON_WIDGET = true to display ephemeral photo previews directly.
  */
 private const val SHOW_EPHEMERAL_ON_WIDGET = false
 
-private data class WidgetState(val label: String, val postId: String? = null, val bitmap: Bitmap? = null)
+private data class WidgetState(
+    val label: String,
+    val postId: String? = null,
+    val bitmap: Bitmap? = null,
+)
 
 class PartnerWidget : GlanceAppWidget() {
 
@@ -61,51 +69,86 @@ class PartnerWidget : GlanceAppWidget() {
     }
 
     private suspend fun load(ctx: Context): WidgetState = withContext(Dispatchers.IO) {
-        runCatching {
-            val me = FirebaseAuth.getInstance().currentUser?.uid ?: return@runCatching WidgetState("Open Duo to sign in")
-            val db = FirebaseFirestore.getInstance()
+        val me = FirebaseAuth.getInstance().currentUser?.uid
+            ?: return@withContext WidgetState("Open Duo to sign in")
+        val db = FirebaseFirestore.getInstance(ctx.getString(R.string.firestore_database_id))
+        var activePath = "users/$me"
+        try {
             val spaceId = db.collection("users").document(me).get().await().getString("spaceId")
-                ?: return@runCatching WidgetState("Pair up in Duo 💌")
+                ?: return@withContext WidgetState("Pair up in Duo")
+            activePath = "spaces/$spaceId/posts"
             val posts = db.collection("spaces").document(spaceId).collection("posts")
-                .orderBy("createdAt", Query.Direction.DESCENDING).limit(10).get().await()
-                .toObjects(MediaPost::class.java)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(10)
+                .get()
+                .await()
+                .toObjects(MediaPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             val latest = posts.firstOrNull {
                 it.senderUid != me && !it.expired && (it.isPermanent || it.viewsRemaining > 0)
-            } ?: return@runCatching WidgetState("No new snaps yet 💌")
+            } ?: return@withContext WidgetState("No new snaps yet")
 
             val showImage = !latest.isVideo && (latest.isPermanent || SHOW_EPHEMERAL_ON_WIDGET)
-            if (!showImage) return@runCatching WidgetState(
-                if (latest.isVideo) "New video waiting 🎬" else "New snap waiting 📸", latest.id
-            )
+            if (!showImage) {
+                return@withContext WidgetState(
+                    label = if (latest.isVideo) "New video waiting" else "New snap waiting",
+                    postId = latest.id,
+                )
+            }
             val result = ctx.imageLoader.execute(
-                ImageRequest.Builder(ctx).data(latest.mediaUrl).size(720, 720).allowHardware(false).build()
+                ImageRequest.Builder(ctx)
+                    .data(latest.mediaUrl)
+                    .size(720, 720)
+                    .allowHardware(false)
+                    .build(),
             )
-            WidgetState("From your person 💛", latest.id, (result as? SuccessResult)?.drawable?.toBitmap())
-        }.getOrElse { WidgetState("Tap to open Duo") }
+            WidgetState(
+                label = "From your person",
+                postId = latest.id,
+                bitmap = (result as? SuccessResult)?.drawable?.toBitmap(),
+            )
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, activePath)
+            WidgetState("Tap to open Duo")
+        }
     }
 
     @Composable
     private fun Content(ctx: Context, s: WidgetState) {
         val intent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            s.postId?.let { putExtra(MainActivity.EXTRA_POST_ID, it); data = Uri.parse("duo://post/$it") }
+            s.postId?.let {
+                putExtra(MainActivity.EXTRA_POST_ID, it)
+                data = Uri.parse("duo://post/$it")
+            }
         }
         Box(
-            modifier = GlanceModifier.fillMaxSize().cornerRadius(24.dp)
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .cornerRadius(24.dp)
                 .background(GlanceTheme.colors.widgetBackground)
                 .clickable(actionStartActivity(intent)),
             contentAlignment = Alignment.BottomStart,
         ) {
             if (s.bitmap != null) {
-                Image(ImageProvider(s.bitmap), "Latest snap", GlanceModifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Image(
+                    provider = ImageProvider(s.bitmap),
+                    contentDescription = "Partner's latest snap",
+                    contentScale = ContentScale.Crop,
+                    modifier = GlanceModifier.fillMaxSize(),
+                )
             }
-            Box(GlanceModifier.fillMaxSize().padding(12.dp),
-                contentAlignment = if (s.bitmap != null) Alignment.BottomStart else Alignment.Center) {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                contentAlignment = if (s.bitmap != null) Alignment.BottomStart else Alignment.Center,
+            ) {
                 Text(
-                    s.label,
+                    text = s.label,
                     style = TextStyle(
                         color = if (s.bitmap != null) ColorProvider(Color.White) else GlanceTheme.colors.onSurface,
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
                     ),
                 )
             }

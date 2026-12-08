@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user metadata storing the paired space ID, nickname, and FCM push token.",
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric invite code of the user's paired space."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display nickname shown to the paired partner (1-30 characters)."
+        },
+        "fcmToken": {
+          "type": "string",
+          "description": "Firebase Cloud Messaging device registration token."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["updatedAt"]
+    },
+    "Space": {
+      "title": "Space",
+      "description": "Private 1-on-1 room locked permanently once two members join.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "UID of the creator who generated the 6-character code."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of 1 to 2 member UIDs."
+        },
+        "isFull": {
+          "type": "boolean",
+          "description": "False while waiting for partner, permanently true once 2 members join."
+        },
+        "streak": {
+          "type": "integer",
+          "description": "Current consecutive day streak where both members posted."
+        },
+        "lastStreakDate": {
+          "type": "string",
+          "description": "ISO local date (YYYY-MM-DD) of the most recent completed shared streak day."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["ownerUid", "memberUids", "isFull", "streak", "lastStreakDate", "createdAt"]
+    },
+    "UserStats": {
+      "title": "UserStats",
+      "description": "Per-member weekly and all-time star scoreboard record inside a Space.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID of the space member."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Member nickname displayed on the Versus scoreboard."
+        },
+        "allTime": {
+          "type": "integer",
+          "description": "Total all-time star points earned."
+        },
+        "weekStars": {
+          "type": "integer",
+          "description": "Star points earned during weekKey."
+        },
+        "weekKey": {
+          "type": "string",
+          "description": "ISO week identifier (e.g., 2026-W50)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["uid", "displayName", "allTime", "weekStars", "weekKey", "updatedAt"]
+    },
+    "MediaPost": {
+      "title": "MediaPost",
+      "description": "Ephemeral or permanent photo/video post shared between the two paired members.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the member who uploaded the post."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["PHOTO", "VIDEO"],
+          "description": "Media type."
+        },
+        "rule": {
+          "type": "string",
+          "enum": ["ONCE", "TWICE", "TIMED", "PERMANENT"],
+          "description": "Ephemeral viewing rule."
+        },
+        "timedSeconds": {
+          "type": "integer",
+          "enum": [0, 1, 3, 5, 10],
+          "description": "Countdown seconds when rule is TIMED, or 0 otherwise."
+        },
+        "viewsRemaining": {
+          "type": "integer",
+          "description": "Remaining views (1 or 2 for ephemeral, -1 for permanent)."
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Firebase Storage object path deleted on expiry."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "description": "Download URL cleared to empty string upon expiry."
+        },
+        "expired": {
+          "type": "boolean",
+          "description": "True once ephemeral views finish and cloud media is deleted."
+        },
+        "bonusAwarded": {
+          "type": "boolean",
+          "description": "True once the +1 fast-reaction bonus star has been awarded."
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of responder UID to emoji string."
+        },
+        "lastReaction": {
+          "type": "string",
+          "description": "Encoded latest reaction event (uid|emoji|millis)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "lastViewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when recipient last opened the post."
+        }
+      },
+      "required": [
+        "senderUid",
+        "type",
+        "rule",
+        "timedSeconds",
+        "viewsRemaining",
+        "storagePath",
+        "mediaUrl",
+        "expired",
+        "bonusAwarded",
+        "reactions",
+        "lastReaction",
+        "createdAt"
+      ]
+    },
+    "DayActivity": {
+      "title": "DayActivity",
+      "description": "Tracks which members uploaded on a given YYYY-MM-DD date to calculate daily streaks.",
+      "type": "object",
+      "properties": {
+        "uids": {
+          "type": "array",
+          "description": "List of up to 2 member UIDs who posted on this date."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["uids", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user metadata scoped strictly to the authenticated owner."
+    },
+    "/spaces/{spaceId}": {
+      "schema": { "$ref": "#/entities/Space" },
+      "description": "Private 1-on-1 paired space keyed by a 6-character invite code."
+    },
+    "/spaces/{spaceId}/stats/{uid}": {
+      "schema": { "$ref": "#/entities/UserStats" },
+      "description": "Weekly and all-time star scores for each member in the space."
+    },
+    "/spaces/{spaceId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/MediaPost" },
+      "description": "Ephemeral and permanent photo/video posts shared in the space."
+    },
+    "/spaces/{spaceId}/days/{day}": {
+      "schema": { "$ref": "#/entities/DayActivity" },
+      "description": "Daily upload log per YYYY-MM-DD for computing the shared streak."
+    }
+  }
+}

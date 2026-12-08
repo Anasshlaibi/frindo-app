@@ -17,3 +17,7 @@ app/google-services.json
 # Signing keys
 *.jks
 *.keystore
+
+# Firebase CLI emulator logs
+*-debug.log
+

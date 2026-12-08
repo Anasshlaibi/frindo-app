@@ -7,7 +7,9 @@ import coil.decode.VideoFrameDecoder
 import com.duo.snaps.data.Repository
 import com.google.firebase.FirebaseApp
 
-object Graph { lateinit var repo: Repository }
+object Graph {
+    lateinit var repo: Repository
+}
 
 class DuoApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
@@ -16,8 +18,7 @@ class DuoApp : Application(), ImageLoaderFactory {
         Graph.repo = Repository(this)
     }
 
-    // Video frame decoder lets Coil show thumbnails of videos in the Memory Vault.
-    override fun newImageLoader() = ImageLoader.Builder(this)
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .components { add(VideoFrameDecoder.Factory()) }
         .crossfade(true)
         .build()

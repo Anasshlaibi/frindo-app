@@ -2,53 +2,281 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function signedIn() { return request.auth != null; }
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSpaceCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidDayId(day) {
+      return day is string && day.size() == 10 && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
     function isMember(spaceId) {
-      return signedIn() &&
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/spaces/$(spaceId)) &&
         request.auth.uid in get(/databases/$(database)/documents/spaces/$(spaceId)).data.memberUids;
     }
 
-    match /users/{uid} {
-      allow read, write: if signedIn() && request.auth.uid == uid;
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.updatedAt is timestamp &&
+        data.updatedAt <= request.time &&
+        (!('spaceId' in data) || (data.spaceId is string && isValidSpaceCode(data.spaceId))) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30)) &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512));
     }
 
+    function isValidSpace(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+        data.memberUids[0] is string &&
+        (data.memberUids.size() == 1 || data.memberUids[1] is string) &&
+        data.isFull is bool &&
+        data.streak is int && data.streak >= 0 && data.streak <= 100000 &&
+        data.lastStreakDate is string && data.lastStreakDate.size() <= 10 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserStats(data, targetUid) {
+      return data.uid is string && data.uid == targetUid && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
+        data.allTime is int && data.allTime >= 0 && data.allTime <= 1000000 &&
+        data.weekStars is int && data.weekStars >= 0 && data.weekStars <= 1000000 &&
+        data.weekKey is string && data.weekKey.size() >= 1 && data.weekKey.size() <= 16 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMediaPost(data) {
+      return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.type is string && data.type in ['PHOTO', 'VIDEO'] &&
+        data.rule is string && data.rule in ['ONCE', 'TWICE', 'TIMED', 'PERMANENT'] &&
+        data.timedSeconds is int && data.timedSeconds in [0, 1, 3, 5, 10] &&
+        data.viewsRemaining is int && data.viewsRemaining >= -1 && data.viewsRemaining <= 2 &&
+        data.storagePath is string && data.storagePath.size() <= 500 &&
+        data.mediaUrl is string && data.mediaUrl.size() <= 2048 &&
+        data.expired is bool &&
+        data.bonusAwarded is bool &&
+        data.reactions is map && data.reactions.size() <= 2 &&
+        data.lastReaction is string && data.lastReaction.size() <= 200 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        (!('lastViewedAt' in data) || (data.lastViewedAt is timestamp && data.lastViewedAt <= request.time));
+    }
+
+    function isValidDayActivity(data) {
+      return data.uids is list && data.uids.size() >= 1 && data.uids.size() <= 2 &&
+        data.uids[0] is string &&
+        (data.uids.size() == 1 || data.uids[1] is string) &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // ---------- Users Collection (Owner-Isolated PII/Tokens) ----------
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        incoming().keys().hasAll(['updatedAt']) &&
+        incoming().keys().hasOnly(['spaceId', 'displayName', 'fcmToken', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().keys().hasOnly(['spaceId', 'displayName', 'fcmToken', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['spaceId', 'displayName', 'fcmToken', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    // ---------- Spaces Collection (1-on-1 Room Lock) ----------
     match /spaces/{spaceId} {
-      // The 6-char code is the "key": you can fetch one space by code while it still has a free seat.
-      allow get: if signedIn() && (
+      // A signed-in user may fetch a single space by its 6-char code only if:
+      // 1) checking availability (resource == null),
+      // 2) already a member, or
+      // 3) the room still has an open seat (isFull == false).
+      allow get: if isSignedIn() && isValidSpaceCode(spaceId) && (
         resource == null ||
-        request.auth.uid in resource.data.memberUids ||
-        resource.data.isFull == false);
+        request.auth.uid in existing().memberUids ||
+        existing().isFull == false
+      );
       allow list, delete: if false;
 
-      allow create: if signedIn()
-        && spaceId.size() == 6
-        && request.resource.data.memberUids == [request.auth.uid]
-        && request.resource.data.isFull == false;
+      allow create: if isSignedIn() &&
+        isValidSpaceCode(spaceId) &&
+        incoming().keys().hasAll(['ownerUid', 'memberUids', 'isFull', 'streak', 'lastStreakDate', 'createdAt']) &&
+        incoming().keys().hasOnly(['ownerUid', 'memberUids', 'isFull', 'streak', 'lastStreakDate', 'createdAt']) &&
+        isValidSpace(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().memberUids == [request.auth.uid] &&
+        incoming().isFull == false &&
+        incoming().streak == 0 &&
+        incoming().lastStreakDate == '';
 
-      allow update: if signedIn() && (
-        // 1) the second person joins -> room is locked forever
-        ( resource.data.isFull == false
-          && resource.data.memberUids.size() == 1
-          && !(request.auth.uid in resource.data.memberUids)
-          && request.resource.data.memberUids == resource.data.memberUids.concat([request.auth.uid])
-          && request.resource.data.isFull == true
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'isFull']) )
-        ||
-        // 2) a member updates the shared streak
-        ( request.auth.uid in resource.data.memberUids
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['streak', 'lastStreakDate']) )
-      );
+      allow update: if isSignedIn() &&
+        isValidSpaceCode(spaceId) &&
+        isValidSpace(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt && (
+          // Action 1: Second partner joins -> permanently locks the space (isFull = true)
+          (
+            existing().isFull == false &&
+            existing().memberUids.size() == 1 &&
+            !(request.auth.uid in existing().memberUids) &&
+            incoming().memberUids == existing().memberUids.concat([request.auth.uid]) &&
+            incoming().isFull == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'isFull'])
+          ) ||
+          // Action 2: Paired member updates shared streak
+          (
+            request.auth.uid in existing().memberUids &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().isFull == existing().isFull &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['streak', 'lastStreakDate'])
+          )
+        );
 
-      match /posts/{postId} {
-        allow read, update, delete: if isMember(spaceId);
-        allow create: if isMember(spaceId) && request.resource.data.senderUid == request.auth.uid;
-      }
+      // ---------- Subcollection: Scoreboard Stats ----------
       match /stats/{uid} {
-        allow read: if isMember(spaceId);
-        allow write: if isMember(spaceId) && request.auth.uid == uid;
+        allow get: if isSignedIn() && isValidSpaceCode(spaceId) && isValidId(uid) && isMember(spaceId);
+        allow list: if isSignedIn() && isValidSpaceCode(spaceId) && isMember(spaceId);
+
+        allow create: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidId(uid) &&
+          request.auth.uid == uid &&
+          incoming().keys().hasAll(['uid', 'displayName', 'allTime', 'weekStars', 'weekKey', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uid', 'displayName', 'allTime', 'weekStars', 'weekKey', 'updatedAt']) &&
+          isValidUserStats(incoming(), uid) &&
+          isMember(spaceId);
+
+        allow update: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidId(uid) &&
+          request.auth.uid == uid &&
+          isValidUserStats(incoming(), uid) &&
+          incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'allTime', 'weekStars', 'weekKey', 'updatedAt']) &&
+          isMember(spaceId);
+
+        allow delete: if false;
       }
+
+      // ---------- Subcollection: Ephemeral & Vault Media Posts ----------
+      match /posts/{postId} {
+        allow get: if isSignedIn() && isValidSpaceCode(spaceId) && isValidId(postId) && isMember(spaceId);
+        allow list: if isSignedIn() && isValidSpaceCode(spaceId) && isMember(spaceId);
+
+        allow create: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidId(postId) &&
+          incoming().keys().hasAll([
+            'senderUid', 'type', 'rule', 'timedSeconds', 'viewsRemaining',
+            'storagePath', 'mediaUrl', 'expired', 'bonusAwarded',
+            'reactions', 'lastReaction', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'senderUid', 'type', 'rule', 'timedSeconds', 'viewsRemaining',
+            'storagePath', 'mediaUrl', 'expired', 'bonusAwarded',
+            'reactions', 'lastReaction', 'createdAt'
+          ]) &&
+          isValidMediaPost(incoming()) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().expired == false &&
+          incoming().bonusAwarded == false &&
+          isMember(spaceId);
+
+        allow update: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidId(postId) &&
+          isValidMediaPost(incoming()) &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().type == existing().type &&
+          incoming().rule == existing().rule &&
+          incoming().timedSeconds == existing().timedSeconds &&
+          incoming().storagePath == existing().storagePath &&
+          incoming().createdAt == existing().createdAt &&
+          isMember(spaceId) && (
+            // Action 1: Recipient opens an active ephemeral post and consumes 1 view
+            (
+              existing().expired == false &&
+              existing().rule != 'PERMANENT' &&
+              existing().senderUid != request.auth.uid &&
+              existing().viewsRemaining > 0 &&
+              incoming().viewsRemaining == existing().viewsRemaining - 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['viewsRemaining', 'lastViewedAt'])
+            ) ||
+            // Action 2: Expire post once views reach 0 (terminal lock)
+            (
+              existing().expired == false &&
+              existing().rule != 'PERMANENT' &&
+              existing().viewsRemaining <= 0 &&
+              incoming().expired == true &&
+              incoming().mediaUrl == '' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['expired', 'mediaUrl'])
+            ) ||
+            // Action 3: Recipient sends a live emoji reaction (and optional +1h bonus flag)
+            (
+              existing().senderUid != request.auth.uid &&
+              (!existing().bonusAwarded || incoming().bonusAwarded == true) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'lastReaction', 'bonusAwarded'])
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidId(postId) &&
+          existing().senderUid == request.auth.uid &&
+          isMember(spaceId);
+      }
+
+      // ---------- Subcollection: Daily Activity for Shared Streaks ----------
       match /days/{day} {
-        allow read, write: if isMember(spaceId);
+        allow get: if isSignedIn() && isValidSpaceCode(spaceId) && isValidDayId(day) && isMember(spaceId);
+        allow list: if isSignedIn() && isValidSpaceCode(spaceId) && isMember(spaceId);
+
+        allow create: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidDayId(day) &&
+          incoming().keys().hasAll(['uids', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uids', 'updatedAt']) &&
+          isValidDayActivity(incoming()) &&
+          incoming().uids == [request.auth.uid] &&
+          isMember(spaceId);
+
+        allow update: if isSignedIn() &&
+          isValidSpaceCode(spaceId) &&
+          isValidDayId(day) &&
+          isValidDayActivity(incoming()) &&
+          request.auth.uid in incoming().uids &&
+          incoming().uids.hasAll(existing().uids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['uids', 'updatedAt']) &&
+          isMember(spaceId);
+
+        allow delete: if false;
       }
     }
   }
