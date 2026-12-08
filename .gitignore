@@ -1,0 +1,19 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Android Studio
+.idea/
+*.iml
+local.properties
+
+# Local secrets and Firebase config
+.env
+.env.*
+!.env.example
+app/google-services.json
+
+# Signing keys
+*.jks
+*.keystore

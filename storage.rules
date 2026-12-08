@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /spaces/{spaceId}/{fileName} {
+      function isMember() {
+        return request.auth != null &&
+          request.auth.uid in firestore.get(/databases/(default)/documents/spaces/$(spaceId)).data.memberUids;
+      }
+      allow read, delete: if isMember();
+      allow create: if isMember()
+        && request.resource.size < 20 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
+      allow update: if false;
+    }
+  }
+}

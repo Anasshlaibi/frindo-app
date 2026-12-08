@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMember(spaceId) {
+      return signedIn() &&
+        request.auth.uid in get(/databases/$(database)/documents/spaces/$(spaceId)).data.memberUids;
+    }
+
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /spaces/{spaceId} {
+      // The 6-char code is the "key": you can fetch one space by code while it still has a free seat.
+      allow get: if signedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.memberUids ||
+        resource.data.isFull == false);
+      allow list, delete: if false;
+
+      allow create: if signedIn()
+        && spaceId.size() == 6
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.isFull == false;
+
+      allow update: if signedIn() && (
+        // 1) the second person joins -> room is locked forever
+        ( resource.data.isFull == false
+          && resource.data.memberUids.size() == 1
+          && !(request.auth.uid in resource.data.memberUids)
+          && request.resource.data.memberUids == resource.data.memberUids.concat([request.auth.uid])
+          && request.resource.data.isFull == true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'isFull']) )
+        ||
+        // 2) a member updates the shared streak
+        ( request.auth.uid in resource.data.memberUids
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['streak', 'lastStreakDate']) )
+      );
+
+      match /posts/{postId} {
+        allow read, update, delete: if isMember(spaceId);
+        allow create: if isMember(spaceId) && request.resource.data.senderUid == request.auth.uid;
+      }
+      match /stats/{uid} {
+        allow read: if isMember(spaceId);
+        allow write: if isMember(spaceId) && request.auth.uid == uid;
+      }
+      match /days/{day} {
+        allow read, write: if isMember(spaceId);
+      }
+    }
+  }
+}
